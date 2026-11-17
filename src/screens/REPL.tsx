@@ -11,6 +11,7 @@ import figures from 'figures';
 // eslint-disable-next-line custom-rules/prefer-use-keybindings -- / n N Esc [ v are bare letters in transcript modal context, same class as g/G/j/k in ScrollKeybindingHandler
 import { useInput } from '../ink.js';
 import { useSearchInput } from '../hooks/useSearchInput.js';
+import { useCoalescedStreamState } from '../hooks/useCoalescedStreamState.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { useSearchHighlight } from '../ink/hooks/use-search-highlight.js';
 import type { JumpHandle } from '../components/VirtualMessageList.js';
@@ -600,6 +601,11 @@ function AltFrameReset(): null {
   return null
 }
 
+// End-of-stream clears must commit urgently with the message that replaces
+// them (see useCoalescedStreamState's flushWhen).
+const isStreamingTextCleared = (next: string | null): boolean => next === null
+const areStreamingToolUsesCleared = (next: StreamingToolUse[]): boolean => next.length === 0
+
 export function REPL({
   commands: initialCommands,
   debug,
@@ -877,7 +883,14 @@ export function REPL({
   // harmless — but ref mirrors sync on every render anyway so it's fresh.
   const streamModeRef = useRef(streamMode);
   streamModeRef.current = streamMode;
-  const [streamingToolUses, setStreamingToolUses] = useState<StreamingToolUse[]>([]);
+  // Coalesced: tool-input JSON arrives per delta, and each commit re-renders
+  // REPL + relayouts. Committing at most every 32ms keeps typing responsive
+  // while the turn streams (see useCoalescedStreamState).
+  const {
+    value: streamingToolUses,
+    set: setStreamingToolUses,
+    reset: resetStreamingToolUses,
+  } = useCoalescedStreamState<StreamingToolUse[]>([], { flushWhen: areStreamingToolUsesCleared });
   const [streamingThinking, setStreamingThinking] = useState<StreamingThinking | null>(null);
 
   // Auto-hide streaming thinking after 30 seconds of being completed
@@ -1307,6 +1320,23 @@ export function REPL({
     scrollRef.current?.scrollToBottom();
     instances.get(process.stdout)?.forceRedraw();
   }, []);
+  // Compaction replaces the conversation with a summary. Keeping the
+  // pre-compact rows around (fullscreen scrollback) pins the whole old
+  // transcript — message objects, rendered rows, Ink frame buffers — for
+  // the rest of the session, which is what turned multi-day sessions into
+  // multi-GB processes until macOS killed them. Drop the rows, clear the
+  // terminal's scrollback (Cmd+K equivalent), and run a full GC pass.
+  const releaseCompactMemory = useCallback(() => {
+    scrollRef.current?.scrollToBottom();
+    instances.get(process.stdout)?.clearScrollbackAndRedraw();
+    // Defer the GC so React commits the shrunken tree first; a forced full
+    // collection is synchronous and can stall on a large heap.
+    setTimeout(() => {
+      if (typeof Bun !== 'undefined' && typeof Bun.gc === 'function') {
+        Bun.gc(true);
+      }
+    }, 0);
+  }, []);
   // Backstop for the submit-handler repin at onSubmit. If a buffered stdin
   // event (wheel/drag) races between handler-fire and state-commit, the
   // handler's scrollToBottom can be undone. This effect fires on the render
@@ -1499,16 +1529,24 @@ export function REPL({
     }
   }, []);
 
-  // Streaming text display: set state directly per delta (Ink's 16ms render
-  // throttle batches rapid updates). Cleared on message arrival (messages.ts)
-  // so displayedMessages switches from deferredMessages to messages atomically.
-  const [streamingText, setStreamingText] = useState<string | null>(null);
+  // Streaming text display. Text deltas arrive per token; committing each one
+  // re-rendered REPL + every streaming consumer and relayouted the tree,
+  // starving stdin while a turn ran. The coalesced setter commits at most
+  // every 32ms in a transition so keystrokes preempt stream renders. The
+  // end-of-stream null (messages.ts) flushes urgently so displayedMessages
+  // switches from deferredMessages to messages atomically.
+  const {
+    value: streamingText,
+    latest: streamingTextLatestRef,
+    set: setStreamingText,
+    reset: resetStreamingText,
+  } = useCoalescedStreamState<string | null>(null, { flushWhen: isStreamingTextCleared });
   const reducedMotion = useAppState(s => s.settings.prefersReducedMotion) ?? false;
   const showStreamingText = !reducedMotion && !hasCursorUpViewportYankBug();
   const onStreamingText = useCallback((f: (current: string | null) => string | null) => {
     if (!showStreamingText) return;
     setStreamingText(f);
-  }, [showStreamingText]);
+  }, [showStreamingText, setStreamingText]);
 
   // Hide the in-progress source line so text streams line-by-line, not
   // char-by-char. lastIndexOf returns -1 when no newline, giving '' → null.
@@ -1617,8 +1655,8 @@ export function REPL({
     setUserInputOnProcessing(undefined);
     responseLengthRef.current = 0;
     apiMetricsRef.current = [];
-    setStreamingText(null);
-    setStreamingToolUses([]);
+    resetStreamingText(null);
+    resetStreamingToolUses([]);
     setSpinnerMessage(null);
     setSpinnerColor(null);
     setSpinnerShimmerColor(null);
@@ -2166,9 +2204,12 @@ export function REPL({
     // generated before pressing Esc. Pushed before resetLoadingState clears
     // streamingText, and before query.ts yields the async interrupt marker,
     // giving final order [user, partial-assistant, [Request interrupted by user]].
-    if (streamingText?.trim()) {
+    // Read the coalesced mirror, not render state — up to 32ms of deltas
+    // haven't committed yet and would otherwise be lost on interrupt.
+    const partialText = streamingTextLatestRef.current;
+    if (partialText?.trim()) {
       setMessages(prev => [...prev, createAssistantMessage({
-        content: streamingText
+        content: partialText
       })]);
     }
     resetLoadingState();
@@ -2629,23 +2670,16 @@ export function REPL({
   const onQueryEvent = useCallback((event: Parameters<typeof handleMessageFromStream>[0]) => {
     handleMessageFromStream(event, newMessage => {
       if (isCompactBoundaryMessage(newMessage)) {
-        // Fullscreen: keep pre-compact messages for scrollback. query.ts
-        // slices at the boundary for API calls, Messages.tsx skips the
-        // boundary filter in fullscreen, and useLogMessages treats this
-        // as an incremental append (first uuid unchanged). Cap at one
-        // compact-interval of scrollback — normalizeMessages/applyGrouping
-        // are O(n) per render, so drop everything before the previous
-        // boundary to keep n bounded across multi-day sessions.
-        if (isFullscreenEnvEnabled()) {
-          setMessages(old => [...getMessagesAfterCompactBoundary(old, {
-            includeSnipped: true
-          }), newMessage]);
-        } else {
-          setMessages(() => [newMessage]);
-        }
+        // Compaction replaced the context with a summary. Drop the
+        // pre-compact rows in both modes: keeping them for fullscreen
+        // scrollback pinned the old transcript and its rendered rows in
+        // memory for the rest of a days-long session. The boundary arrives
+        // before the summary/kept messages, so start from just it.
+        setMessages(() => [newMessage]);
         // Bump conversationId so Messages.tsx row keys change and
         // stale memoized rows remount with post-compact content.
         setConversationId(randomUUID());
+        releaseCompactMemory();
         // Compaction succeeded — clear the context-blocked flag so ticks resume
         if (feature('PROACTIVE') || feature('KAIROS')) {
           proactiveModule?.setContextBlocked(false);
@@ -2702,7 +2736,7 @@ export function REPL({
         endResponseLength: baseline
       });
     }, onStreamingText);
-  }, [setMessages, setResponseLength, setStreamMode, setStreamingToolUses, setStreamingThinking, onStreamingText]);
+  }, [setMessages, setResponseLength, setStreamMode, setStreamingToolUses, setStreamingThinking, onStreamingText, setConversationId, releaseCompactMemory]);
   const onQueryImpl = useCallback(async (messagesIncludingNewMessages: MessageType[], newMessages: MessageType[], abortController: AbortController, shouldQuery: boolean, additionalAllowedTools: string[], mainLoopModelParam: string, effort?: EffortValue) => {
     // Prepare IDE integration for new prompt. Read mcpClients fresh from
     // store — useManageMCPConnections may have populated it since the
@@ -2780,6 +2814,7 @@ export function REPL({
         // Bump conversationId so Messages.tsx row keys change and
         // stale memoized rows remount with post-compact content.
         setConversationId(randomUUID());
+        releaseCompactMemory();
         if (feature('PROACTIVE') || feature('KAIROS')) {
           proactiveModule?.setContextBlocked(false);
         }
@@ -2894,7 +2929,7 @@ export function REPL({
 
     // Signal that a query turn has completed successfully
     await onTurnComplete?.(messagesRef.current);
-  }, [initialMcpClients, resetLoadingState, getToolUseContext, toolPermissionContext, setAppState, customSystemPrompt, onTurnComplete, appendSystemPrompt, canUseTool, mainThreadAgentDefinition, onQueryEvent, sessionTitle, titleDisabled]);
+  }, [initialMcpClients, resetLoadingState, getToolUseContext, toolPermissionContext, setAppState, customSystemPrompt, onTurnComplete, appendSystemPrompt, canUseTool, mainThreadAgentDefinition, onQueryEvent, sessionTitle, titleDisabled, releaseCompactMemory]);
   const onQuery = useCallback(async (newMessages: MessageType[], abortController: AbortController, shouldQuery: boolean, additionalAllowedTools: string[], mainLoopModelParam: string, onBeforeQueryCallback?: (input: string, newMessages: MessageType[]) => Promise<boolean>, input?: string, effort?: EffortValue): Promise<void> => {
     // If this is a teammate, mark them as active when starting a turn
     if (isAgentSwarmsEnabled()) {
@@ -2931,15 +2966,22 @@ export function REPL({
       // isLoading is derived from queryGuard — tryStart() above already
       // transitioned dispatching→running, so no setter call needed here.
       resetTimingRefs();
-      setMessages(oldMessages => [...oldMessages, ...newMessages]);
+      if (newMessages.some(isCompactBoundaryMessage)) {
+        // /compact returns the full post-compact set (boundary + summary +
+        // kept messages). Replace instead of appending so the pre-compact
+        // transcript can be collected.
+        setMessages(() => newMessages);
+      } else {
+        setMessages(oldMessages => [...oldMessages, ...newMessages]);
+      }
       responseLengthRef.current = 0;
       if (feature('TOKEN_BUDGET')) {
         const parsedBudget = input ? parseTokenBudget(input) : null;
         snapshotOutputTokensForTurn(parsedBudget ?? getCurrentTurnTokenBudget());
       }
       apiMetricsRef.current = [];
-      setStreamingToolUses([]);
-      setStreamingText(null);
+      resetStreamingToolUses([]);
+      resetStreamingText(null);
 
       // messagesRef is updated synchronously by the setMessages wrapper
       // above, so it already includes newMessages from the append at the
@@ -3064,7 +3106,7 @@ export function REPL({
         }
       }
     }
-  }, [onQueryImpl, setAppState, resetLoadingState, queryGuard, mrOnBeforeQuery, mrOnTurnComplete]);
+  }, [onQueryImpl, setAppState, resetLoadingState, queryGuard, mrOnBeforeQuery, mrOnTurnComplete, releaseCompactMemory]);
 
   // Handle initial message (from CLI args or plan mode exit with context clear)
   // This effect runs when isLoading becomes false and there's a pending message

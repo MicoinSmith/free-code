@@ -34,7 +34,7 @@ import { CellWidth, CharPool, cellAt, createScreen, HyperlinkPool, isEmptyCellAt
 import { applySearchHighlight } from './searchHighlight.js';
 import { applySelectionOverlay, captureScrolledRows, clearSelection, createSelectionState, extendSelection, type FocusMove, findPlainTextUrlAt, getSelectedText, hasSelection, moveFocus, type SelectionState, selectLineAt, selectWordAt, shiftAnchor, shiftSelection, shiftSelectionForFollow, startSelection, updateSelection } from './selection.js';
 import { SYNC_OUTPUT_SUPPORTED, supportsExtendedKeys, type Terminal, writeDiffToTerminal } from './terminal.js';
-import { CURSOR_HOME, cursorMove, cursorPosition, DISABLE_KITTY_KEYBOARD, DISABLE_MODIFY_OTHER_KEYS, ENABLE_KITTY_KEYBOARD, ENABLE_MODIFY_OTHER_KEYS, ERASE_SCREEN } from './termio/csi.js';
+import { CURSOR_HOME, cursorMove, cursorPosition, DISABLE_KITTY_KEYBOARD, DISABLE_MODIFY_OTHER_KEYS, ENABLE_KITTY_KEYBOARD, ENABLE_MODIFY_OTHER_KEYS, ERASE_SCREEN, ERASE_SCROLLBACK } from './termio/csi.js';
 import { DBP, DFE, DISABLE_MOUSE_TRACKING, ENABLE_MOUSE_TRACKING, ENTER_ALT_SCREEN, EXIT_ALT_SCREEN, SHOW_CURSOR } from './termio/dec.js';
 import { CLEAR_ITERM2_PROGRESS, CLEAR_TAB_STATUS, setClipboard, supportsTabStatus, wrapForMultiplexer } from './termio/osc.js';
 import { TerminalWriteProvider } from './useTerminalNotification.js';
@@ -64,6 +64,12 @@ function makeAltScreenParkPatch(terminalRows: number) {
     content: cursorPosition(terminalRows, 1)
   });
 }
+/**
+ * Settle delay before the stale-cell self-heal re-render fires. Long enough
+ * that continuous streaming/scroll frames keep postponing it; short enough
+ * that a leftover cell is repaired almost immediately once rendering idles.
+ */
+const HEAL_SETTLE_MS = 150;
 export type Options = {
   stdout: NodeJS.WriteStream;
   stdin: NodeJS.ReadStream;
@@ -100,6 +106,14 @@ export default class Ink {
   private backFrame: Frame;
   private lastPoolResetTime = performance.now();
   private drainTimer: ReturnType<typeof setTimeout> | null = null;
+  // Debounced stale-cell self-heal. A layout-shift frame can blit a stale
+  // cell out of prevScreen via the per-node fast path; the full-damage diff
+  // then treats it as unchanged, so it survives until a selection/clear
+  // rewrites the cell. Once layout stops shifting we re-render once with
+  // prevScreen disabled so every cell is rebuilt. Armed in onRender().
+  private healTimer: ReturnType<typeof setTimeout> | null = null;
+  // True during the heal re-render so it cannot re-arm itself in a loop.
+  private isHealRender = false;
   private lastYogaCounters: {
     ms: number;
     visited: number;
@@ -556,7 +570,8 @@ export default class Ink {
     // cells at sibling boundaries that per-node damage tracking misses.
     // Selection/highlight overlays write via setCellStyleId which doesn't
     // track damage. prevFrameContaminated covers the cleanup frame.
-    if (didLayoutShift() || selActive || hlActive || this.prevFrameContaminated) {
+    const shifted = didLayoutShift();
+    if (shifted || selActive || hlActive || this.prevFrameContaminated) {
       frame.screen.damage = {
         x: 0,
         y: 0,
@@ -742,6 +757,24 @@ export default class Ink {
     // are only ever true in alt-screen; in main-screen this is false→false.
     this.prevFrameContaminated = selActive || hlActive;
 
+    // Debounced stale-cell self-heal (see healTimer docs). Rearm on every
+    // layout-shift frame; once shifts stop (streaming/scroll settled), do one
+    // render with prevScreen disabled so blitted-stale cells get rewritten.
+    if (shifted && !this.isHealRender && !this.isUnmounted && !this.isPaused) {
+      if (this.healTimer !== null) clearTimeout(this.healTimer);
+      this.healTimer = setTimeout(() => {
+        this.healTimer = null;
+        if (this.isUnmounted || this.isPaused) return;
+        this.prevFrameContaminated = true;
+        this.isHealRender = true;
+        try {
+          this.onRender();
+        } finally {
+          this.isHealRender = false;
+        }
+      }, HEAL_SETTLE_MS);
+    }
+
     // A ScrollBox has pendingScrollDelta left to drain — schedule the next
     // frame. MUST NOT call this.scheduleRender() here: we're inside a
     // trailing-edge throttle invocation, timerId is undefined, and lodash's
@@ -835,6 +868,19 @@ export default class Ink {
       this.prevFrameContaminated = true;
     }
     this.onRender();
+  }
+
+  /**
+   * Cmd+K equivalent: erase the visible screen AND the terminal's scrollback
+   * buffer, then repaint from scratch. forceRedraw() alone preserves
+   * scrollback (ctrl+L); this variant is for callers that want the terminal
+   * to actually drop rows already scrolled off (e.g. after compaction, so
+   * long-running sessions don't pin them for days).
+   */
+  clearScrollbackAndRedraw(): void {
+    if (!this.options.stdout.isTTY || this.isUnmounted || this.isPaused) return;
+    this.options.stdout.write(ERASE_SCROLLBACK);
+    this.forceRedraw();
   }
 
   /**
@@ -1512,6 +1558,10 @@ export default class Ink {
     if (this.drainTimer !== null) {
       clearTimeout(this.drainTimer);
       this.drainTimer = null;
+    }
+    if (this.healTimer !== null) {
+      clearTimeout(this.healTimer);
+      this.healTimer = null;
     }
 
     // @ts-expect-error updateContainerSync exists in react-reconciler but not in @types/react-reconciler
