@@ -5,6 +5,7 @@ import { diagnosticTracker } from '../../services/diagnosticTracking.js'
 import { clearDeliveredDiagnosticsForFile } from '../../services/lsp/LSPDiagnosticRegistry.js'
 import { getLspServerManager } from '../../services/lsp/manager.js'
 import { notifyVscodeFileUpdated } from '../../services/mcp/vscodeSdkMcp.js'
+import { checkMultiEditGuard } from '../../services/tools/multiEditGuard.js'
 import { checkTeamMemSecrets } from '../../services/teamMemorySync/teamMemSecretGuard.js'
 import {
   activateConditionalSkillsForPaths,
@@ -356,6 +357,14 @@ export const FileEditTool = buildTool({
 
     if (settingsValidationResult !== null) {
       return settingsValidationResult
+    }
+
+    const multiEditGuardError = checkMultiEditGuard(
+      toolUseContext.agentId ?? 'main',
+      fullFilePath,
+    )
+    if (multiEditGuardError !== null) {
+      return { result: false, message: multiEditGuardError, errorCode: 20 }
     }
 
     return { result: true, meta: { actualOldString } }
