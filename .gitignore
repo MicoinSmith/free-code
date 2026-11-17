@@ -10,3 +10,6 @@ openclaw/
 # Same class as node_modules: installed artifacts, not source.
 .claude/skills/
 .agents/skills/
+
+# Expo
+.expo/
