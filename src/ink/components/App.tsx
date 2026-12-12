@@ -91,6 +91,10 @@ type Props = {
 // position tolerance allows for trackpad jitter between clicks.
 const MULTI_CLICK_TIMEOUT_MS = 500;
 const MULTI_CLICK_DISTANCE = 1;
+// Coalesce mode-1003 pointer motion: terminals emit one event per cell and
+// each dispatch hover hit-tests the DOM. Leading dispatch keeps hover
+// responsive; a single trailing dispatch ensures the final cell is applied.
+const HOVER_THROTTLE_MS = 16;
 type State = {
   readonly error?: Error;
 };
@@ -141,6 +145,8 @@ export default class App extends PureComponent<Props, State> {
   // repeat events (drag-then-release at same cell, etc.).
   lastHoverCol = -1;
   lastHoverRow = -1;
+  lastHoverTime = 0;
+  hoverThrottleTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Timestamp of last stdin chunk. Used to detect long gaps (tmux attach,
   // ssh reconnect, laptop wake) and trigger terminal mode re-assert.
@@ -197,6 +203,10 @@ export default class App extends PureComponent<Props, State> {
     if (this.pendingHyperlinkTimer) {
       clearTimeout(this.pendingHyperlinkTimer);
       this.pendingHyperlinkTimer = null;
+    }
+    if (this.hoverThrottleTimer) {
+      clearTimeout(this.hoverThrottleTimer);
+      this.hoverThrottleTimer = null;
     }
     // ignore calling setRawMode on an handle stdin it cannot be called
     if (this.isRawModeSupported()) {
@@ -539,7 +549,24 @@ export function handleMouseEvent(app: App, m: ParsedMouse): void {
       if (col === app.lastHoverCol && row === app.lastHoverRow) return;
       app.lastHoverCol = col;
       app.lastHoverRow = row;
-      app.props.onHoverAt(col, row);
+      const nowHover = Date.now();
+      const sinceHover = nowHover - app.lastHoverTime;
+      if (sinceHover >= HOVER_THROTTLE_MS) {
+        app.lastHoverTime = nowHover;
+        app.props.onHoverAt(col, row);
+      } else if (!app.hoverThrottleTimer) {
+        app.hoverThrottleTimer = setTimeout(
+          (app2) => {
+            app2.hoverThrottleTimer = null;
+            if (app2.lastHoverCol >= 0) {
+              app2.lastHoverTime = Date.now();
+              app2.props.onHoverAt(app2.lastHoverCol, app2.lastHoverRow);
+            }
+          },
+          HOVER_THROTTLE_MS - sinceHover,
+          app,
+        );
+      }
       return;
     }
     if (baseButton !== 0) {

@@ -289,6 +289,7 @@ import { isFullscreenEnvEnabled, maybeGetTmuxMouseHint, isMouseTrackingEnabled }
 import { AlternateScreen } from '../ink/components/AlternateScreen.js';
 import { ModalContext } from '../context/modalContext.js';
 import { ScrollKeybindingHandler } from '../components/ScrollKeybindingHandler.js';
+import { SelectionCopyHandler } from '../components/SelectionCopyHandler.js';
 import { useMessageActions, MessageActionsKeybindings, MessageActionsBar, type MessageActionsState, type MessageActionsNav, type MessageActionCaps } from '../components/messageActions.js';
 import { setClipboard } from '../ink/termio/osc.js';
 import type { ScrollBoxHandle } from '../ink/components/ScrollBox.js';
@@ -4501,6 +4502,7 @@ export function REPL({
         <GlobalKeybindingHandlers {...globalKeybindingProps} />
         {feature('VOICE_MODE') ? <VoiceKeybindingHandler voiceHandleKeyEvent={voice.handleKeyEvent} stripTrailing={voice.stripTrailing} resetAnchor={voice.resetAnchor} isActive={!toolJSX?.isLocalJSXCommand} /> : null}
         <CommandKeybindingHandlers onSubmit={onSubmit} isActive={!toolJSX?.isLocalJSXCommand} />
+        {isFullscreenEnvEnabled() && <SelectionCopyHandler isActive />}
         {transcriptScrollRef ?
       // ScrollKeybindingHandler must mount before CancelRequestHandler so
       // ctrl+c-with-selection copies instead of cancelling the active task.
@@ -4605,6 +4607,7 @@ export function REPL({
     return <AlternateScreen mouseTracking={isMouseTrackingEnabled()}>
         <KeybindingSetup>
           <AltFrameReset />
+          <SelectionCopyHandler isActive showToast />
           <ModalContext value={{
           rows: terminalSize.rows,
           columns: terminalSize.columns - 4,
@@ -4679,6 +4682,11 @@ export function REPL({
       <GlobalKeybindingHandlers {...globalKeybindingProps} />
       {feature('VOICE_MODE') ? <VoiceKeybindingHandler voiceHandleKeyEvent={voice.handleKeyEvent} stripTrailing={voice.stripTrailing} resetAnchor={voice.resetAnchor} isActive={!toolJSX?.isLocalJSXCommand} /> : null}
       <CommandKeybindingHandlers onSubmit={onSubmit} isActive={!toolJSX?.isLocalJSXCommand} />
+      {/* Selection copy is mounted once here for every fullscreen surface
+          (and independently in the transcript + alt-screen command branches
+          above). It must precede CancelRequestHandler so ctrl+c-with-
+          selection copies instead of cancelling the active task. */}
+      {isFullscreenEnvEnabled() && <SelectionCopyHandler isActive />}
       {/* ScrollKeybindingHandler must mount before CancelRequestHandler so
           ctrl+c-with-selection copies instead of cancelling the active task.
           Its raw useInput handler only stops propagation when a selection

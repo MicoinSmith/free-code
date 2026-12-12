@@ -1,5 +1,6 @@
 import { spawnSync } from 'child_process'
 import { getIsInteractive } from '../bootstrap/state.js'
+import { getGlobalConfig } from './config.js'
 import { logForDebugging } from './debug.js'
 import { isEnvDefinedFalsy, isEnvTruthy } from './envUtils.js'
 import { execFileNoThrow } from './execFileNoThrow.js'
@@ -133,15 +134,20 @@ export function isFullscreenEnvEnabled(): boolean {
 
 /**
  * Whether fullscreen mode should enable SGR mouse tracking (DEC 1000/1002/1006).
- * Set CLAUDE_CODE_DISABLE_MOUSE=1 to keep alt-screen + virtualized scroll
- * (keyboard PgUp/PgDn/Ctrl+Home/End still work) but skip mouse capture,
- * so tmux/kitty/terminal-native copy-on-select keeps working.
+ *
+ * Off keeps alt-screen + virtualized scroll (keyboard PgUp/PgDn/Ctrl+Home/End
+ * still work) but skips mouse capture, so the terminal emulator owns
+ * selection and its native copy-on-select keeps working.
+ *
+ * Precedence: CLAUDE_CODE_DISABLE_MOUSE=1 (env, always wins) then the
+ * persisted /config toggle `mouseTracking` (undefined → on).
  *
  * Compare with CLAUDE_CODE_NO_FLICKER=0 which is all-or-nothing — it also
  * disables alt-screen and virtualized scrollback.
  */
 export function isMouseTrackingEnabled(): boolean {
-  return !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_MOUSE)
+  if (isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_MOUSE)) return false
+  return getGlobalConfig().mouseTracking ?? true
 }
 
 /**

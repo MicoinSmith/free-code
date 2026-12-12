@@ -413,11 +413,12 @@ function ModeIndicator({
   }
 
   // Only replace the idle voice hint when there's something to say — otherwise
-  // fall through instead of showing an empty Byline. "esc to clear" was removed
-  // (looked like "esc to interrupt" when idle; esc-clears-selection is standard
-  // UX) leaving only ctrl+c (copyOnSelect off) and the xterm.js native-select hint.
+  // fall through instead of showing an empty Byline. The hint shows for every
+  // selection, not just copyOnSelect-off/xterm.js: auto-copy wrote the
+  // clipboard on mouse-up, and users who see a highlight with no confirmation
+  // assume copy is broken.
   const copyOnSelect = getGlobalConfig().copyOnSelect ?? true;
-  const selectionHintHasContent = hasSelection && (!copyOnSelect || isXtermJs());
+  const selectionHintHasContent = hasSelection;
 
   // Warmup hint takes priority — when the user is actively holding
   // the activation key, show feedback regardless of other hints.
@@ -439,6 +440,7 @@ function ModeIndicator({
     parts.push(<Text dimColor key="selection-copy">
         <Byline>
           {!copyOnSelect && <KeyboardShortcutHint shortcut="ctrl+c" action="copy" />}
+          {copyOnSelect && <Text>copied · esc to clear</Text>}
           {isXtermJs() && (altClickFailed ? <Text>set macOptionClickForcesSelection in VS Code settings</Text> : <KeyboardShortcutHint shortcut={isMac ? 'option+click' : 'shift+click'} action="native select" />)}
         </Byline>
       </Text>);

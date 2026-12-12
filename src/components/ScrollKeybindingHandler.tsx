@@ -1,11 +1,8 @@
 import React, { type RefObject, useEffect, useRef } from 'react';
-import { useNotifications } from '../context/notifications.js';
-import { useCopyOnSelect, useSelectionBgColor } from '../hooks/useCopyOnSelect.js';
 import type { ScrollBoxHandle } from '../ink/components/ScrollBox.js';
 import { useSelection } from '../ink/hooks/use-selection.js';
-import type { FocusMove, SelectionState } from '../ink/selection.js';
+import type { SelectionState } from '../ink/selection.js';
 import { isXtermJs } from '../ink/terminal.js';
-import { getClipboardPath } from '../ink/termio/osc.js';
 // eslint-disable-next-line custom-rules/prefer-use-keybindings -- Esc needs conditional propagation based on selection state
 import { type Key, useInput } from '../ink.js';
 import { useKeybindings } from '../keybindings/useKeybinding.js';
@@ -103,42 +100,6 @@ const WHEEL_DECAY_CAP_FAST = 6; // gap < GAP_MS: throughput
 // first click after a pause feels responsive regardless of direction.
 const WHEEL_DECAY_IDLE_MS = 500;
 
-/**
- * Whether a keypress should clear the virtual text selection. Mimics
- * native terminal selection: any keystroke clears, EXCEPT modified nav
- * keys (shift/opt/cmd + arrow/home/end/page*). In native macOS contexts,
- * shift+nav extends selection, and cmd/opt+nav are often intercepted by
- * the terminal emulator for scrollback nav — neither disturbs selection.
- * Bare arrows DO clear (user's cursor moves, native deselects). Wheel is
- * excluded — scroll:lineUp/Down already clears via the keybinding path.
- */
-export function shouldClearSelectionOnKey(key: Key): boolean {
-  if (key.wheelUp || key.wheelDown) return false;
-  const isNav = key.leftArrow || key.rightArrow || key.upArrow || key.downArrow || key.home || key.end || key.pageUp || key.pageDown;
-  if (isNav && (key.shift || key.meta || key.super)) return false;
-  return true;
-}
-
-/**
- * Map a keypress to a selection focus move (keyboard extension). Only
- * shift extends — that's the universal text-selection modifier. cmd
- * (super) only arrives via kitty keyboard protocol — in most terminals
- * cmd+arrow is intercepted by the emulator and never reaches the pty, so
- * no super branch. shift+home/end covers line-edge jumps (and fn+shift+
- * left/right on mac laptops = shift+home/end). shift+opt (word-jump) not
- * yet implemented — falls through to shouldClearSelectionOnKey which
- * preserves (modified nav). Returns null for non-extend keys.
- */
-export function selectionFocusMoveForKey(key: Key): FocusMove | null {
-  if (!key.shift || key.meta) return null;
-  if (key.leftArrow) return 'left';
-  if (key.rightArrow) return 'right';
-  if (key.upArrow) return 'up';
-  if (key.downArrow) return 'down';
-  if (key.home) return 'lineStart';
-  if (key.end) return 'lineEnd';
-  return null;
-}
 export type WheelAccelState = {
   time: number;
   mult: number;
@@ -384,43 +345,10 @@ export function ScrollKeybindingHandler({
   isModal = false
 }: Props): React.ReactNode {
   const selection = useSelection();
-  const {
-    addNotification
-  } = useNotifications();
   // Lazy-inited on first wheel event so the XTVERSION probe (fired at
   // raw-mode-enable time) has resolved by then — initializing in useRef()
   // would read getWheelBase() before the probe reply arrives over SSH.
   const wheelAccel = useRef<WheelAccelState | null>(null);
-  function showCopiedToast(text: string): void {
-    // getClipboardPath reads env synchronously — predicts what setClipboard
-    // did (native pbcopy / tmux load-buffer / raw OSC 52) so we can tell
-    // the user whether paste will Just Work or needs prefix+].
-    const path = getClipboardPath();
-    const n = text.length;
-    let msg: string;
-    switch (path) {
-      case 'native':
-        msg = `copied ${n} chars to clipboard`;
-        break;
-      case 'tmux-buffer':
-        msg = `copied ${n} chars to tmux buffer · paste with prefix + ]`;
-        break;
-      case 'osc52':
-        msg = `sent ${n} chars via OSC 52 · check terminal clipboard settings if paste fails`;
-        break;
-    }
-    addNotification({
-      key: 'selection-copied',
-      text: msg,
-      color: 'suggestion',
-      priority: 'immediate',
-      timeoutMs: path === 'native' ? 2000 : 4000
-    });
-  }
-  function copyAndToast(): void {
-    const text_0 = selection.copySelection();
-    if (text_0) showCopiedToast(text_0);
-  }
 
   // Translate selection to track a keyboard page jump. Selection coords are
   // screen-buffer-local; a scrollTo that moves content by N rows must also
@@ -526,8 +454,7 @@ export function ScrollKeybindingHandler({
       s_5.scrollTo(max_0);
       s_5.scrollToBottom();
       onScroll?.(true, s_5);
-    },
-    'selection:copy': copyAndToast
+    }
   }, {
     context: 'Scroll',
     isActive
@@ -602,44 +529,11 @@ export function ScrollKeybindingHandler({
     isActive: isActive && isModal
   });
 
-  // Esc clears selection; any other keystroke also clears it (matches
-  // native terminal behavior where selection disappears on input).
-  // Ctrl+C copies when a selection exists — needed on legacy terminals
-  // where ctrl+shift+c sends the same byte (\x03, shift is lost) and
-  // cmd+c never reaches the pty (terminal intercepts it for Edit > Copy).
-  // Handled via raw useInput so we can conditionally consume: Esc/Ctrl+C
-  // only stop propagation when a selection exists, letting them still work
-  // for cancel-request / interrupt otherwise. Other keys never stop
-  // propagation — they're observed to clear selection as a side-effect.
-  // The selection:copy keybinding (ctrl+shift+c / cmd+c) registers above
-  // via useKeybindings and consumes its event before reaching here.
-  useInput((input_0, key_0, event_0) => {
-    if (!selection.hasSelection()) return;
-    if (key_0.escape) {
-      selection.clearSelection();
-      event_0.stopImmediatePropagation();
-      return;
-    }
-    if (key_0.ctrl && !key_0.shift && !key_0.meta && input_0 === 'c') {
-      copyAndToast();
-      event_0.stopImmediatePropagation();
-      return;
-    }
-    const move = selectionFocusMoveForKey(key_0);
-    if (move) {
-      selection.moveFocus(move);
-      event_0.stopImmediatePropagation();
-      return;
-    }
-    if (shouldClearSelectionOnKey(key_0)) {
-      selection.clearSelection();
-    }
-  }, {
-    isActive
-  });
+  // Selection copy (auto-copy on mouse-up, Esc/ctrl+c handling, shift+nav
+  // extension) lives in <SelectionCopyHandler>, mounted once per alt-screen
+  // render branch in REPL. It must stay outside this component so surfaces
+  // that have no scroll handler (e.g. /btw's own alt-screen popup) get it too.
   useDragToScroll(scrollRef, selection, isActive, onScroll);
-  useCopyOnSelect(selection, isActive, showCopiedToast);
-  useSelectionBgColor(selection);
   return null;
 }
 

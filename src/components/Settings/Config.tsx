@@ -631,6 +631,27 @@ export function Config({
         value: String(copyOnSelect) as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
       });
     }
+  }, {
+    // Off hands selection back to the terminal emulator (native drag-select
+    // + Cmd+C). Scrolling stays keyboard-driven (PgUp/PgDn/Ctrl+Home/End).
+    id: 'mouseTracking',
+    label: 'Mouse capture (fullscreen)',
+    value: globalConfig.mouseTracking ?? true,
+    type: 'boolean' as const,
+    onChange(mouseTracking: boolean) {
+      saveGlobalConfig(current_9 => ({
+        ...current_9,
+        mouseTracking
+      }));
+      setGlobalConfig({
+        ...getGlobalConfig(),
+        mouseTracking
+      });
+      logEvent('tengu_config_changed', {
+        setting: 'mouseTracking' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+        value: String(mouseTracking) as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
+      });
+    }
   }] : []),
   // autoUpdates setting is hidden - use DISABLE_AUTOUPDATER env var to control
   autoUpdaterDisabledReason ? {
@@ -1147,6 +1168,9 @@ export function Config({
     }
     if (globalConfig.copyOnSelect !== initialConfig.current.copyOnSelect) {
       formattedChanges.push(`${globalConfig.copyOnSelect ? 'Enabled' : 'Disabled'} copy on select`);
+    }
+    if (globalConfig.mouseTracking !== initialConfig.current.mouseTracking) {
+      formattedChanges.push(`${globalConfig.mouseTracking === false ? 'Disabled' : 'Enabled'} mouse capture`);
     }
     if (globalConfig.terminalProgressBarEnabled !== initialConfig.current.terminalProgressBarEnabled) {
       formattedChanges.push(`${globalConfig.terminalProgressBarEnabled ? 'Enabled' : 'Disabled'} terminal progress bar`);
