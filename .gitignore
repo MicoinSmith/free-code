@@ -16,3 +16,6 @@ openclaw/
 
 # Expo
 .expo/
+
+# Local research notes (prompt diffs, captures)
+docs/

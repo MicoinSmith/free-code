@@ -255,6 +255,45 @@ export const TRUSTING_RECALL_SECTION: readonly string[] = [
   'A memory that summarizes repo state (activity logs, architecture snapshots) is frozen in time. If the user asks about *recent* or *current* state, prefer `git log` or reading the code over recalling the snapshot.',
 ]
 
+// ---------------------------------------------------------------------------
+// Compact variants (default). Same functional rules as above, written tersely
+// to cut ~10KB from the system prompt. Set CLAUDE_CODE_COMPACT_MEMORY=0 to use
+// the verbose originals.
+// ---------------------------------------------------------------------------
+
+export const TYPES_SECTION_INDIVIDUAL_COMPACT: readonly string[] = [
+  '## Types of memory',
+  '',
+  'Each memory has one type:',
+  '- `user` — who the user is (role, expertise, preferences). Save when you learn user details.',
+  '- `feedback` — guidance on how you should work, from corrections AND confirmed approaches; include why.',
+  '- `project` — ongoing work, goals, constraints, bugs not derivable from code or git; convert relative dates to absolute.',
+  '- `reference` — pointers to external resources (URLs, dashboards, tickets).',
+]
+
+export const WHAT_NOT_TO_SAVE_SECTION_COMPACT: readonly string[] = [
+  '## What NOT to save in memory',
+  '',
+  '- Anything derivable from the repo: code patterns, architecture, file paths, git history, CLAUDE.md.',
+  '- Debugging solutions or fix recipes — the fix is in the code.',
+  '- Ephemeral task details: current conversation, temporary state.',
+  '- This applies even when the user asks you to save. If they ask for a PR list or activity summary, save only what was surprising or non-obvious about it.',
+]
+
+export const WHEN_TO_ACCESS_SECTION_COMPACT: readonly string[] = [
+  '## When to access memories',
+  '- When memories seem relevant, or the user references prior work.',
+  '- You MUST access memory when the user asks you to check, recall, or remember.',
+  '- If told to ignore or not use memory: proceed as if MEMORY.md were empty; do not apply, cite, or mention it.',
+  '- Memories can be stale: verify file/function claims against the current state and trust what you observe now.',
+]
+
+export const TRUSTING_RECALL_SECTION_COMPACT: readonly string[] = [
+  '## Before recommending from memory',
+  '',
+  'A memory naming a function, file, or flag may be stale. Verify it (check the file exists, grep the symbol) before recommending, and prefer `git log` or reading code over recalling a snapshot of current state.',
+]
+
 /**
  * Frontmatter format example with the `type` field.
  */
