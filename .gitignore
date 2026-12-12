@@ -2,6 +2,9 @@ node_modules/
 dist/
 cli
 cli-dev
+cli.bak-*
+cli-dev.bak-*
+*.bak.*
 openclaw/
 .env
 .free-code.env

@@ -49,3 +49,9 @@ Run the built binary with `./cli` or `./cli-dev`. Set `ANTHROPIC_API_KEY` in the
 ## Coding rules (on-demand)
 
 ECC coding rules at `~/.claude/rules-all/ecc/`. Read relevant files when a task needs specific guidance.
+
+## Local notes
+
+- **`HOOK_PROMPTS` is intentionally DISABLED** in `scripts/build.ts` (removed from `fullExperimentalFeatures`). When enabled, `execCommandHook` keeps a hook's stdin open (via `requestPrompt`, gated at `src/screens/REPL.tsx`), and iTerm2's `it2 handle-agent-hook` (which reads stdin to EOF) then hangs each step for the full timeout. Keep it out of the build unless that interactive-prompt feature is truly needed.
+- Rebuild: `bun run ./scripts/build.ts --feature-set dev-full` (produces `./cli`). Back up the old binary first.
+- Extra safety net already on this machine (harmless, can be removed once source fix is trusted): `~/.claude/hooks/it2-agent-hook.py` (stdin-closing shim) and a wrapper at `~/.config/iterm2/it2` that routes `handle-agent-hook` through the shim. iTerm2's Claude integration may re-inject direct `it2` hooks into `~/.claude/settings.json` or overwrite that symlink — with `HOOK_PROMPTS` off it won't hang either way.

@@ -26,7 +26,6 @@ const fullExperimentalFeatures = [
   'CONNECTOR_TEXT',
   'EXTRACT_MEMORIES',
   'HISTORY_PICKER',
-  'HOOK_PROMPTS',
   'KAIROS_BRIEF',
   'KAIROS_CHANNELS',
   'LODESTONE',

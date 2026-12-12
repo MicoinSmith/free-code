@@ -117,6 +117,10 @@ export function renderTruncatedContent(
  *  very long line that wraps past 3 visual rows — acceptable, since the common
  *  case is multi-line output. */
 export function isOutputLineTruncated(content: string): boolean {
+  // MCP tools (and some structured tool results) hand us objects/arrays rather
+  // than rendered text. Nothing to truncate, and indexOf would throw during
+  // render, killing the whole UI.
+  if (typeof content !== 'string') return false
   let pos = 0
   // Need more than MAX_LINES_TO_SHOW newlines (content fills > 3 lines).
   // The +1 accounts for wrapText showing an extra line when remainingLines==1.

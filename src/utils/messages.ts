@@ -3,11 +3,7 @@ import type { BetaUsage as Usage } from '@anthropic-ai/sdk/resources/beta/messag
 import type {
   ContentBlock,
   ContentBlockParam,
-  RedactedThinkingBlock,
-  RedactedThinkingBlockParam,
   TextBlockParam,
-  ThinkingBlock,
-  ThinkingBlockParam,
   ToolResultBlockParam,
   ToolUseBlock,
   ToolUseBlockParam,
@@ -49,24 +45,9 @@ import type {
   PartialCompactDirection,
   ProgressMessage,
   RequestStartEvent,
-  StopHookInfo,
   StreamEvent,
-  SystemAgentsKilledMessage,
-  SystemAPIErrorMessage,
-  SystemApiMetricsMessage,
-  SystemAwaySummaryMessage,
-  SystemBridgeStatusMessage,
-  SystemCompactBoundaryMessage,
-  SystemInformationalMessage,
   SystemLocalCommandMessage,
-  SystemMemorySavedMessage,
   SystemMessage,
-  SystemMessageLevel,
-  SystemMicrocompactBoundaryMessage,
-  SystemPermissionRetryMessage,
-  SystemScheduledTaskFireMessage,
-  SystemStopHookSummaryMessage,
-  SystemTurnDurationMessage,
   TombstoneMessage,
   ToolUseSummaryMessage,
   UserMessage,
@@ -81,7 +62,7 @@ import {
   memoryHeader,
 } from './attachments.js'
 import { quote } from './bash/shellQuote.js'
-import { formatNumber, formatTokens } from './format.js'
+import { formatNumber } from './format.js'
 import { getPewterLedgerVariant } from './planModeV2.js'
 import { jsonStringify } from './slowOperations.js'
 
@@ -95,8 +76,6 @@ import type { APIError } from '@anthropic-ai/sdk'
 import type {
   BetaContentBlock,
   BetaMessage,
-  BetaRedactedThinkingBlock,
-  BetaThinkingBlock,
   BetaToolUseBlock,
 } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import type {
@@ -167,6 +146,44 @@ function getTeammateMailbox(): typeof import('./teammateMailbox.js') {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   return require('./teammateMailbox.js')
 }
+
+// System message factories and compact-boundary helpers live in their own
+// module to keep this file below the giant-file ceiling. Re-exported here so
+// existing `import { ... } from '.../utils/messages.js'` call sites keep working.
+export {
+  createAwaySummaryMessage,
+  createAgentsKilledMessage,
+  createApiMetricsMessage,
+  createBridgeStatusMessage,
+  createCommandInputMessage,
+  createCompactBoundaryMessage,
+  createMemorySavedMessage,
+  createMicrocompactBoundaryMessage,
+  createPermissionRetryMessage,
+  createScheduledTaskFireMessage,
+  createStopHookSummaryMessage,
+  createSystemAPIErrorMessage,
+  createSystemMessage,
+  createTurnDurationMessage,
+  findLastCompactBoundaryIndex,
+  getMessagesAfterCompactBoundary,
+  isCompactBoundaryMessage,
+} from './messages/systemMessages.js'
+
+// Only re-export the predicates that were part of messages.ts's public API.
+// The rest are internal helpers used by the filter functions that stayed here.
+export {
+  countToolCalls,
+  createToolUseSummaryMessage,
+  hasSuccessfulToolCall,
+  isThinkingMessage,
+  shouldShowUserMessage,
+} from './messages/messagePredicates.js'
+import {
+  ensureNonEmptyAssistantContent,
+  hasOnlyWhitespaceTextContent,
+  isThinkingBlock,
+} from './messages/messagePredicates.js'
 
 import {
   isToolReferenceBlock,
@@ -4332,447 +4349,9 @@ function createToolUseMessage(
   })
 }
 
-export function createSystemMessage(
-  content: string,
-  level: SystemMessageLevel,
-  toolUseID?: string,
-  preventContinuation?: boolean,
-): SystemInformationalMessage {
-  return {
-    type: 'system',
-    subtype: 'informational',
-    content,
-    isMeta: false,
-    timestamp: new Date().toISOString(),
-    uuid: randomUUID(),
-    toolUseID,
-    level,
-    ...(preventContinuation && { preventContinuation }),
-  }
-}
 
-export function createPermissionRetryMessage(
-  commands: string[],
-): SystemPermissionRetryMessage {
-  return {
-    type: 'system',
-    subtype: 'permission_retry',
-    content: `Allowed ${commands.join(', ')}`,
-    commands,
-    level: 'info',
-    isMeta: false,
-    timestamp: new Date().toISOString(),
-    uuid: randomUUID(),
-  }
-}
 
-export function createBridgeStatusMessage(
-  url: string,
-  upgradeNudge?: string,
-): SystemBridgeStatusMessage {
-  return {
-    type: 'system',
-    subtype: 'bridge_status',
-    content: `/remote-control is active. Code in CLI or at ${url}`,
-    url,
-    upgradeNudge,
-    isMeta: false,
-    timestamp: new Date().toISOString(),
-    uuid: randomUUID(),
-  }
-}
 
-export function createScheduledTaskFireMessage(
-  content: string,
-): SystemScheduledTaskFireMessage {
-  return {
-    type: 'system',
-    subtype: 'scheduled_task_fire',
-    content,
-    isMeta: false,
-    timestamp: new Date().toISOString(),
-    uuid: randomUUID(),
-  }
-}
-
-export function createStopHookSummaryMessage(
-  hookCount: number,
-  hookInfos: StopHookInfo[],
-  hookErrors: string[],
-  preventedContinuation: boolean,
-  stopReason: string | undefined,
-  hasOutput: boolean,
-  level: SystemMessageLevel,
-  toolUseID?: string,
-  hookLabel?: string,
-  totalDurationMs?: number,
-): SystemStopHookSummaryMessage {
-  return {
-    type: 'system',
-    subtype: 'stop_hook_summary',
-    hookCount,
-    hookInfos,
-    hookErrors,
-    preventedContinuation,
-    stopReason,
-    hasOutput,
-    level,
-    timestamp: new Date().toISOString(),
-    uuid: randomUUID(),
-    toolUseID,
-    hookLabel,
-    totalDurationMs,
-  }
-}
-
-export function createTurnDurationMessage(
-  durationMs: number,
-  budget?: { tokens: number; limit: number; nudges: number },
-  messageCount?: number,
-): SystemTurnDurationMessage {
-  return {
-    type: 'system',
-    subtype: 'turn_duration',
-    durationMs,
-    budgetTokens: budget?.tokens,
-    budgetLimit: budget?.limit,
-    budgetNudges: budget?.nudges,
-    messageCount,
-    timestamp: new Date().toISOString(),
-    uuid: randomUUID(),
-    isMeta: false,
-  }
-}
-
-export function createAwaySummaryMessage(
-  content: string,
-): SystemAwaySummaryMessage {
-  return {
-    type: 'system',
-    subtype: 'away_summary',
-    content,
-    timestamp: new Date().toISOString(),
-    uuid: randomUUID(),
-    isMeta: false,
-  }
-}
-
-export function createMemorySavedMessage(
-  writtenPaths: string[],
-): SystemMemorySavedMessage {
-  return {
-    type: 'system',
-    subtype: 'memory_saved',
-    writtenPaths,
-    timestamp: new Date().toISOString(),
-    uuid: randomUUID(),
-    isMeta: false,
-  }
-}
-
-export function createAgentsKilledMessage(): SystemAgentsKilledMessage {
-  return {
-    type: 'system',
-    subtype: 'agents_killed',
-    timestamp: new Date().toISOString(),
-    uuid: randomUUID(),
-    isMeta: false,
-  }
-}
-
-export function createApiMetricsMessage(metrics: {
-  ttftMs: number
-  otps: number
-  isP50?: boolean
-  hookDurationMs?: number
-  turnDurationMs?: number
-  toolDurationMs?: number
-  classifierDurationMs?: number
-  toolCount?: number
-  hookCount?: number
-  classifierCount?: number
-  configWriteCount?: number
-}): SystemApiMetricsMessage {
-  return {
-    type: 'system',
-    subtype: 'api_metrics',
-    ttftMs: metrics.ttftMs,
-    otps: metrics.otps,
-    isP50: metrics.isP50,
-    hookDurationMs: metrics.hookDurationMs,
-    turnDurationMs: metrics.turnDurationMs,
-    toolDurationMs: metrics.toolDurationMs,
-    classifierDurationMs: metrics.classifierDurationMs,
-    toolCount: metrics.toolCount,
-    hookCount: metrics.hookCount,
-    classifierCount: metrics.classifierCount,
-    configWriteCount: metrics.configWriteCount,
-    timestamp: new Date().toISOString(),
-    uuid: randomUUID(),
-    isMeta: false,
-  }
-}
-
-export function createCommandInputMessage(
-  content: string,
-): SystemLocalCommandMessage {
-  return {
-    type: 'system',
-    subtype: 'local_command',
-    content,
-    level: 'info',
-    timestamp: new Date().toISOString(),
-    uuid: randomUUID(),
-    isMeta: false,
-  }
-}
-
-export function createCompactBoundaryMessage(
-  trigger: 'manual' | 'auto',
-  preTokens: number,
-  lastPreCompactMessageUuid?: UUID,
-  userContext?: string,
-  messagesSummarized?: number,
-): SystemCompactBoundaryMessage {
-  return {
-    type: 'system',
-    subtype: 'compact_boundary',
-    content: `Conversation compacted`,
-    isMeta: false,
-    timestamp: new Date().toISOString(),
-    uuid: randomUUID(),
-    level: 'info',
-    compactMetadata: {
-      trigger,
-      preTokens,
-      userContext,
-      messagesSummarized,
-    },
-    ...(lastPreCompactMessageUuid && {
-      logicalParentUuid: lastPreCompactMessageUuid,
-    }),
-  }
-}
-
-export function createMicrocompactBoundaryMessage(
-  trigger: 'auto',
-  preTokens: number,
-  tokensSaved: number,
-  compactedToolIds: string[],
-  clearedAttachmentUUIDs: string[],
-): SystemMicrocompactBoundaryMessage {
-  logForDebugging(
-    `[microcompact] saved ~${formatTokens(tokensSaved)} tokens (cleared ${compactedToolIds.length} tool results)`,
-  )
-  return {
-    type: 'system',
-    subtype: 'microcompact_boundary',
-    content: 'Context microcompacted',
-    isMeta: false,
-    timestamp: new Date().toISOString(),
-    uuid: randomUUID(),
-    level: 'info',
-    microcompactMetadata: {
-      trigger,
-      preTokens,
-      tokensSaved,
-      compactedToolIds,
-      clearedAttachmentUUIDs,
-    },
-  }
-}
-
-export function createSystemAPIErrorMessage(
-  error: APIError,
-  retryInMs: number,
-  retryAttempt: number,
-  maxRetries: number,
-): SystemAPIErrorMessage {
-  return {
-    type: 'system',
-    subtype: 'api_error',
-    level: 'error',
-    cause: error.cause instanceof Error ? error.cause : undefined,
-    error,
-    retryInMs,
-    retryAttempt,
-    maxRetries,
-    timestamp: new Date().toISOString(),
-    uuid: randomUUID(),
-  }
-}
-
-/**
- * Checks if a message is a compact boundary marker
- */
-export function isCompactBoundaryMessage(
-  message: Message | NormalizedMessage,
-): message is SystemCompactBoundaryMessage {
-  return message?.type === 'system' && message.subtype === 'compact_boundary'
-}
-
-/**
- * Finds the index of the last compact boundary marker in the messages array
- * @returns The index of the last compact boundary, or -1 if none found
- */
-export function findLastCompactBoundaryIndex<
-  T extends Message | NormalizedMessage,
->(messages: T[]): number {
-  // Scan backwards to find the most recent compact boundary
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i]
-    if (message && isCompactBoundaryMessage(message)) {
-      return i
-    }
-  }
-  return -1 // No boundary found
-}
-
-/**
- * Returns messages from the last compact boundary onward (including the boundary).
- * If no boundary exists, returns all messages.
- *
- * Also filters snipped messages by default (when HISTORY_SNIP is enabled) —
- * the REPL keeps full history for UI scrollback, so model-facing paths need
- * both compact-slice AND snip-filter applied. Pass `{ includeSnipped: true }`
- * to opt out (e.g., REPL.tsx fullscreen compact handler which preserves
- * snipped messages in scrollback).
- *
- * Note: The boundary itself is a system message and will be filtered by normalizeMessagesForAPI.
- */
-export function getMessagesAfterCompactBoundary<
-  T extends Message | NormalizedMessage,
->(messages: T[], options?: { includeSnipped?: boolean }): T[] {
-  const boundaryIndex = findLastCompactBoundaryIndex(messages)
-  const sliced = boundaryIndex === -1 ? messages : messages.slice(boundaryIndex)
-  if (!options?.includeSnipped && feature('HISTORY_SNIP')) {
-    /* eslint-disable @typescript-eslint/no-require-imports */
-    const { projectSnippedView } =
-      require('../services/compact/snipProjection.js') as typeof import('../services/compact/snipProjection.js')
-    /* eslint-enable @typescript-eslint/no-require-imports */
-    return projectSnippedView(sliced as Message[]) as T[]
-  }
-  return sliced
-}
-
-export function shouldShowUserMessage(
-  message: NormalizedMessage,
-  isTranscriptMode: boolean,
-): boolean {
-  if (message.type !== 'user') return true
-  if (message.isMeta) {
-    // Channel messages stay isMeta (for snip-tag/turn-boundary/brief-mode
-    // semantics) but render in the default transcript — the keyboard user
-    // should see what arrived. The <channel> tag in UserTextMessage handles
-    // the actual rendering.
-    if (
-      (feature('KAIROS') || feature('KAIROS_CHANNELS')) &&
-      message.origin?.kind === 'channel'
-    )
-      return true
-    return false
-  }
-  if (message.isVisibleInTranscriptOnly && !isTranscriptMode) return false
-  return true
-}
-
-export function isThinkingMessage(message: Message): boolean {
-  if (message.type !== 'assistant') return false
-  if (!Array.isArray(message.message.content)) return false
-  return message.message.content.every(
-    block => block.type === 'thinking' || block.type === 'redacted_thinking',
-  )
-}
-
-/**
- * Count total calls to a specific tool in message history
- * Stops early at maxCount for efficiency
- */
-export function countToolCalls(
-  messages: Message[],
-  toolName: string,
-  maxCount?: number,
-): number {
-  let count = 0
-  for (const msg of messages) {
-    if (!msg) continue
-    if (msg.type === 'assistant' && Array.isArray(msg.message.content)) {
-      const hasToolUse = msg.message.content.some(
-        (block): block is ToolUseBlock =>
-          block.type === 'tool_use' && block.name === toolName,
-      )
-      if (hasToolUse) {
-        count++
-        if (maxCount && count >= maxCount) {
-          return count
-        }
-      }
-    }
-  }
-  return count
-}
-
-/**
- * Check if the most recent tool call succeeded (has result without is_error)
- * Searches backwards for efficiency.
- */
-export function hasSuccessfulToolCall(
-  messages: Message[],
-  toolName: string,
-): boolean {
-  // Search backwards to find most recent tool_use for this tool
-  let mostRecentToolUseId: string | undefined
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i]
-    if (!msg) continue
-    if (msg.type === 'assistant' && Array.isArray(msg.message.content)) {
-      const toolUse = msg.message.content.find(
-        (block): block is ToolUseBlock =>
-          block.type === 'tool_use' && block.name === toolName,
-      )
-      if (toolUse) {
-        mostRecentToolUseId = toolUse.id
-        break
-      }
-    }
-  }
-
-  if (!mostRecentToolUseId) return false
-
-  // Find the corresponding tool_result (search backwards)
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i]
-    if (!msg) continue
-    if (msg.type === 'user' && Array.isArray(msg.message.content)) {
-      const toolResult = msg.message.content.find(
-        (block): block is ToolResultBlockParam =>
-          block.type === 'tool_result' &&
-          block.tool_use_id === mostRecentToolUseId,
-      )
-      if (toolResult) {
-        // Success if is_error is false or undefined
-        return toolResult.is_error !== true
-      }
-    }
-  }
-
-  // Tool called but no result yet (shouldn't happen in practice)
-  return false
-}
-
-type ThinkingBlockType =
-  | ThinkingBlock
-  | RedactedThinkingBlock
-  | ThinkingBlockParam
-  | RedactedThinkingBlockParam
-  | BetaThinkingBlock
-  | BetaRedactedThinkingBlock
-
-function isThinkingBlock(
-  block: ContentBlockParam | ContentBlock | BetaContentBlock,
-): block is ThinkingBlockType {
-  return block.type === 'thinking' || block.type === 'redacted_thinking'
-}
 
 /**
  * Filter trailing thinking blocks from the last message if it's an assistant message.
@@ -4827,32 +4406,6 @@ function filterTrailingThinkingFromLastAssistant(
   return result
 }
 
-/**
- * Check if an assistant message has only whitespace-only text content blocks.
- * Returns true if all content blocks are text blocks with only whitespace.
- * Returns false if there are any non-text blocks (like tool_use) or text with actual content.
- */
-function hasOnlyWhitespaceTextContent(
-  content: Array<{ type: string; text?: string }>,
-): boolean {
-  if (content.length === 0) {
-    return false
-  }
-
-  for (const block of content) {
-    // If there's any non-text block (tool_use, thinking, etc.), the message is valid
-    if (block.type !== 'text') {
-      return false
-    }
-    // If there's a text block with non-whitespace content, the message is valid
-    if (block.text !== undefined && block.text.trim() !== '') {
-      return false
-    }
-  }
-
-  // All blocks are text blocks with only whitespace
-  return true
-}
 
 /**
  * Filter out assistant messages with only whitespace-only text content.
@@ -4918,63 +4471,6 @@ export function filterWhitespaceOnlyAssistantMessages(
   return merged
 }
 
-/**
- * Ensure all non-final assistant messages have non-empty content.
- *
- * The API requires "all messages must have non-empty content except for the
- * optional final assistant message". This can happen when the model returns
- * an empty content array.
- *
- * For non-final assistant messages with empty content, we insert a placeholder.
- * The final assistant message is left as-is since it's allowed to be empty (for prefill).
- *
- * Note: Whitespace-only text content is handled separately by filterWhitespaceOnlyAssistantMessages.
- */
-function ensureNonEmptyAssistantContent(
-  messages: (UserMessage | AssistantMessage)[],
-): (UserMessage | AssistantMessage)[] {
-  if (messages.length === 0) {
-    return messages
-  }
-
-  let hasChanges = false
-  const result = messages.map((message, index) => {
-    // Skip non-assistant messages
-    if (message.type !== 'assistant') {
-      return message
-    }
-
-    // Skip the final message (allowed to be empty for prefill)
-    if (index === messages.length - 1) {
-      return message
-    }
-
-    // Check if content is empty
-    const content = message.message.content
-    if (Array.isArray(content) && content.length === 0) {
-      hasChanges = true
-      logEvent('tengu_fixed_empty_assistant_content', {
-        messageUUID:
-          message.uuid as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-        messageIndex: index,
-      })
-
-      return {
-        ...message,
-        message: {
-          ...message.message,
-          content: [
-            { type: 'text' as const, text: NO_CONTENT_MESSAGE, citations: [] },
-          ],
-        },
-      }
-    }
-
-    return message
-  })
-
-  return hasChanges ? result : messages
-}
 
 /**
  * Filter orphaned thinking-only assistant messages.
@@ -5098,22 +4594,6 @@ export function stripSignatureBlocks(messages: Message[]): Message[] {
   return changed ? result : messages
 }
 
-/**
- * Creates a tool use summary message for SDK emission.
- * Tool use summaries provide human-readable progress updates after tool batches complete.
- */
-export function createToolUseSummaryMessage(
-  summary: string,
-  precedingToolUseIds: string[],
-): ToolUseSummaryMessage {
-  return {
-    type: 'tool_use_summary',
-    summary,
-    precedingToolUseIds,
-    uuid: randomUUID(),
-    timestamp: new Date().toISOString(),
-  }
-}
 
 /**
  * Defensive validation: ensure tool_use/tool_result pairing is correct.

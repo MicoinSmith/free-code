@@ -1193,11 +1193,18 @@ async function* queryModel(
       isModelSupportedForCacheEditing,
       getCachedMCConfig,
     } = await import('../compact/cachedMicrocompact.js')
-    const betas = await import('src/constants/betas.js')
-    cacheEditingBetaHeader = betas.CACHE_EDITING_BETA_HEADER
+    // The CACHE_EDITING_BETA_HEADER constant is ant-only and absent from this
+    // external snapshot. Treat a missing header as "feature unavailable" —
+    // enabling cached MC without it would push `undefined` into the betas
+    // array and send a malformed anthropic-beta header.
+    const betas = (await import('src/constants/betas.js')) as {
+      CACHE_EDITING_BETA_HEADER?: string
+    }
+    cacheEditingBetaHeader = betas.CACHE_EDITING_BETA_HEADER ?? ''
     const featureEnabled = isCachedMicrocompactEnabled()
     const modelSupported = isModelSupportedForCacheEditing(options.model)
-    cachedMCEnabled = featureEnabled && modelSupported
+    cachedMCEnabled =
+      featureEnabled && modelSupported && cacheEditingBetaHeader !== ''
     const config = getCachedMCConfig()
     logForDebugging(
       `Cached MC gate: enabled=${featureEnabled} modelSupported=${modelSupported} model=${options.model} supportedModels=${jsonStringify(config.supportedModels)}`,
@@ -1629,6 +1636,22 @@ async function* queryModel(
       }
     }
 
+    // Custom Anthropic-compatible endpoints (DeepSeek and similar proxies)
+    // default to thinking ON when the `thinking` field is omitted, so a local
+    // disable must be explicit on the wire or the toggle silently does
+    // nothing. First-party Anthropic treats an omitted field as disabled, and
+    // legacy models reject the parameter entirely — leave both unchanged.
+    if (
+      !hasThinking &&
+      modelSupportsThinking(options.model) &&
+      !isFirstPartyAnthropicBaseUrl()
+    ) {
+      thinking = { type: 'disabled' }
+      // Some proxies (e.g. LiteLLM) re-enable thinking from effort alone,
+      // which would defeat the explicit disable; drop it while thinking is off.
+      delete outputConfig.effort
+    }
+
     // Get API context management strategies if enabled
     const contextManagement = getAPIContextManagement({
       hasThinking,
@@ -1677,6 +1700,7 @@ async function* queryModel(
       getAPIProvider() === 'firstParty' &&
       options.querySource === 'repl_main_thread'
     if (
+      cacheEditingBetaHeader !== '' &&
       cacheEditingHeaderLatched &&
       getAPIProvider() === 'firstParty' &&
       options.querySource === 'repl_main_thread' &&

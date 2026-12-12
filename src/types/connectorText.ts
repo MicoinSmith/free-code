@@ -1,6 +1,9 @@
 export type ConnectorTextBlock = {
   type: 'connector_text'
   connector_text: string
+  // Set from a signature_delta while streaming (see queryModel), same as a
+  // thinking block's signature.
+  signature?: string
 }
 
 export type ConnectorTextDelta = {

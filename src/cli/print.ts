@@ -3863,8 +3863,20 @@ function runHeadlessStreaming(
                     thinkingConfig: options.thinkingConfig,
                     agents: currentAgents,
                   })
+              const priorHistory = Array.isArray(
+                (message.request as { history?: unknown }).history,
+              )
+                ? (
+                    message.request as {
+                      history: Array<{
+                        role: 'user' | 'assistant'
+                        text: string
+                      }>
+                    }
+                  ).history
+                : []
               const result = await runSideQuestion({
-                question,
+                history: [...priorHistory, { role: 'user', text: question }],
                 cacheSafeParams,
               })
               sendControlResponseSuccess(message, { response: result.response })
